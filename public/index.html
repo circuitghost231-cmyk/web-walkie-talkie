@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Live Walkie</title>
+  <link rel="manifest" href="/manifest.json" />
+  <style>
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #0f172a; color: #f8fafc;
+      margin: 0; padding: 16px;
+      display: flex; justify-content: center; align-items: center; min-height: 100vh;
+    }
+    .app {
+      background: #1e293b; width: 100%; max-width: 390px;
+      border-radius: 24px; padding: 24px;
+      box-shadow: 0 20px 40px rgba(0,0,0,0.5);
+    }
+    h2 { margin: 0 0 6px; font-size: 22px; text-align: center; }
+    .sub { text-align: center; font-size: 13px; color: #94a3b8; margin-bottom: 20px; }
+    input {
+      width: 100%; padding: 14px; border-radius: 12px; border: 1px solid #334155;
+      background: #0f172a; color: #fff; font-size: 16px; margin-bottom: 12px; text-align: center;
+    }
+    .btn {
+      width: 100%; padding: 14px; border-radius: 12px; border: none;
+      background: #3b82f6; color: #fff; font-size: 16px; font-weight: 600; cursor: pointer;
+    }
+    .hidden { display: none !important; }
+
+    .header-row {
+      display: flex; justify-content: space-between; align-items: center;
+      background: #0f172a; padding: 10px 14px; border-radius: 12px; margin-bottom: 16px;
+    }
+    .me-badge { font-size: 14px; font-weight: 600; color: #38bdf8; }
+    .remove-btn {
+      background: #334155; color: #f8fafc; border: none; border-radius: 8px;
+      padding: 6px 10px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+
+    .label { font-size: 12px; text-transform: uppercase; color: #94a3b8; margin-bottom: 8px; letter-spacing: 0.05em; }
+    .user-list { display: flex; flex-direction: column; gap: 8px; max-height: 190px; overflow-y: auto; margin-bottom: 20px; }
+    .user-item {
+      background: #0f172a; border: 2px solid transparent; padding: 14px;
+      border-radius: 12px; cursor: pointer; display: flex; justify-content: space-between; align-items: center;
+      font-weight: 600; font-size: 15px;
+    }
+    .user-item.selected { border-color: #22c55e; background: #14532d33; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: #22c55e; }
+
+    #pttArea { text-align: center; }
+    #pttBtn {
+      width: 170px; height: 170px; border-radius: 50%; border: 6px solid #334155;
+      background: #0f172a; color: #fff; font-size: 16px; font-weight: 700;
+      margin: 10px auto 14px; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; cursor: pointer; touch-action: none; transition: 0.1s;
+    }
+    #pttBtn.talking {
+      background: #dc2626; border-color: #ef4444; transform: scale(0.95);
+      box-shadow: 0 0 30px rgba(239, 68, 68, 0.75);
+    }
+    #pttBtn.receiving {
+      border-color: #22c55e; box-shadow: 0 0 28px rgba(34, 197, 94, 0.65);
+    }
+    #pttBtn:disabled { opacity: 0.4; cursor: not-allowed; }
+    #status { font-size: 14px; color: #cbd5e1; min-height: 20px; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <h2>📻 Live Walkie</h2>
+    <div class="sub">Real-time voice • No recordings saved</div>
+
+    <!-- One-time Registration Screen -->
+    <div id="registerScreen" class="hidden">
+      <input id="nameInput" type="text" placeholder="Enter your name (saved permanently)" maxlength="24" />
+      <button class="btn" id="saveNameBtn">Save & Start</button>
+    </div>
+
+    <!-- Main Pop-up / App Screen -->
+    <div id="mainScreen" class="hidden">
+      <div class="header-row">
+        <div class="me-badge" id="meName"></div>
+        <button class="remove-btn" id="removeNameBtn">Remove</button>
+      </div>
+
+      <div class="label">Who do you want to talk to?</div>
+      <div class="user-list" id="userList">
+        <div class="sub" style="margin:8px 0;">Waiting for others to come online...</div>
+      </div>
+
+      <div id="pttArea">
+        <button id="pttBtn" disabled>
+          <span id="pttLabel">SELECT<br>A PERSON</span>
+        </button>
+        <div id="status">Tap a name above to connect live</div>
+      </div>
+    </div>
+  </div>
+
+  <audio id="remoteAudio" autoplay playsinline></audio>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const STORAGE_KEY = 'live_walkie_username';
+    const socket = io();
+    let myName = localStorage.getItem(STORAGE_KEY) || '';
+    let selectedId = null;
+    let selectedName = '';
+    let localStream = null;
+    let pc = null;
+    let isTalking = false;
+    let audioCtx = null;
+
+    const rtcConfig = {
+      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+    };
+
+    const registerScreen = document.getElementById('registerScreen');
+    const mainScreen = document.getElementById('mainScreen');
+    const userList = document.getElementById('userList');
+    const pttBtn = document.getElementById('pttBtn');
+    const pttLabel = document.getElementById('pttLabel');
+    const statusEl = document.getElementById('status');
+    const remoteAudio = document.getElementById('remoteAudio');
+
+    function playBeep(freq = 880, duration = 0.06) {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.frequency.value = freq;
+      gain.gain.value = 0.08;
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start();
+      osc.stop(audioCtx.currentTime + duration);
+    }
+
+    function enterApp(name) {
+      myName = name;
+      document.getElementById('meName').textContent = `● ${myName}`;
+      registerScreen.classList.add('hidden');
+      mainScreen.classList.remove('hidden');
+      if (!socket.connected) socket.connect();
+      socket.emit('register', myName);
+    }
+
+    // Auto-login if already registered once
+    if (myName) {
+      enterApp(myName);
+    } else {
+      registerScreen.classList.remove('hidden');
+    }
+
+    document.getElementById('saveNameBtn').onclick = () => {
+      const name = document.getElementById('nameInput').value.trim();
+      if (!name) return alert('Please enter your name');
+      localStorage.setItem(STORAGE_KEY, name);
+      enterApp(name);
+    };
+
+    document.getElementById('removeNameBtn').onclick = () => {
+      if (!confirm('Remove your saved name from this device?')) return;
+      localStorage.removeItem(STORAGE_KEY);
+      cleanupPeer();
+      socket.disconnect();
+      myName = '';
+      selectedId = null;
+      selectedName = '';
+      mainScreen.classList.add('hidden');
+      registerScreen.classList.remove('hidden');
+    };
+
+    socket.on('connect', () => {
+      if (myName) socket.emit('register', myName);
+    });
+
+    async function ensureMic() {
+      if (!localStream) {
+        localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        localStream.getAudioTracks()[0].enabled = false;
+      }
+      return localStream;
+    }
+
+    function cleanupPeer() {
+      if (pc) {
+        pc.close();
+        pc = null;
+      }
+      remoteAudio.srcObject = null;
+    }
+
+    async function createPeer(targetId, isInitiator) {
+      cleanupPeer();
+      const stream = await ensureMic();
+      pc = new RTCPeerConnection(rtcConfig);
+
+      stream.getTracks().forEach(track => pc.addTrack(track, stream));
+
+      pc.onicecandidate = (e) => {
+        if (e.candidate) {
+          socket.emit('signal', { to: targetId, data: { candidate: e.candidate } });
+        }
+      };
+
+      pc.ontrack = (e) => {
+        remoteAudio.srcObject = e.streams[0];
+        remoteAudio.play().catch(() => {});
+      };
+
+      if (isInitiator) {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        socket.emit('signal', { to: targetId, data: { sdp: offer } });
+      }
+    }
+
+    socket.on('user-list', (users) => {
+      userList.innerHTML = '';
+      const ids = Object.keys(users).filter(id => id !== socket.id);
+
+      if (ids.length === 0) {
+        userList.innerHTML = '<div class="sub" style="margin:8px 0;">No one else is online right now</div>';
+        selectedId = null;
+        cleanupPeer();
+        pttBtn.disabled = true;
+        pttLabel.innerHTML = 'SELECT<br>A PERSON';
+        statusEl.textContent = 'Waiting for others...';
+        return;
+      }
+
+      if (selectedId && !users[selectedId]) {
+        selectedId = null;
+        cleanupPeer();
+        pttBtn.disabled = true;
+        pttLabel.innerHTML = 'SELECT<br>A PERSON';
+        statusEl.textContent = 'Person went offline';
+      }
+
+      ids.forEach(id => {
+        const div = document.createElement('div');
+        div.className = 'user-item' + (id === selectedId ? ' selected' : '');
+        div.innerHTML = `<span>${users[id]}</span><span class="dot"></span>`;
+        div.onclick = async () => {
+          selectedId = id;
+          selectedName = users[id];
+          document.querySelectorAll('.user-item').forEach(el => el.classList.remove('selected'));
+          div.classList.add('selected');
+          pttBtn.disabled = false;
+          pttLabel.innerHTML = 'HOLD TO<br>TALK';
+          statusEl.textContent = `Connected to ${selectedName}`;
+          playBeep(660, 0.08);
+          try {
+            await createPeer(selectedId, true);
+          } catch (err) {
+            statusEl.textContent = 'Microphone permission needed';
+          }
+        };
+        userList.appendChild(div);
+      });
+    });
+
+    socket.on('signal', async ({ from, fromName, data }) => {
+      try {
+        if (!pc || selectedId !== from) {
+          selectedId = from;
+          selectedName = fromName || 'Peer';
+          await createPeer(from, false);
+          pttBtn.disabled = false;
+          pttLabel.innerHTML = 'HOLD TO<br>TALK';
+          statusEl.textContent = `Connected to ${selectedName}`;
+        }
+        if (data.sdp) {
+          await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+          if (data.sdp.type === 'offer') {
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            socket.emit('signal', { to: from, data: { sdp: answer } });
+          }
+        } else if (data.candidate) {
+          await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
+        }
+      } catch (err) {
+        statusEl.textContent = 'Connection error — tap person again';
+      }
+    });
+
+    socket.on('peer-talking', ({ fromName, isTalking: remoteTalking }) => {
+      if (remoteTalking) {
+        pttBtn.classList.add('receiving');
+        statusEl.textContent = `${fromName || 'Person'} is speaking live...`;
+        playBeep(520, 0.05);
+      } else {
+        pttBtn.classList.remove('receiving');
+        statusEl.textContent = `Connected to ${selectedName}`;
+        playBeep(440, 0.05);
+      }
+    });
+
+    async function startTalking(e) {
+      if (e) e.preventDefault();
+      if (!selectedId || isTalking) return;
+      try {
+        const stream = await ensureMic();
+        if (!pc) await createPeer(selectedId, true);
+        stream.getAudioTracks()[0].enabled = true;
+        isTalking = true;
+        pttBtn.classList.add('talking');
+        pttLabel.innerHTML = 'LIVE...<br>RELEASE';
+        statusEl.textContent = `Speaking live to ${selectedName}`;
+        playBeep(900, 0.05);
+        socket.emit('ptt-status', { to: selectedId, isTalking: true });
+      } catch (err) {
+        statusEl.textContent = 'Microphone blocked';
+      }
+    }
+
+    function stopTalking(e) {
+      if (e) e.preventDefault();
+      if (!isTalking) return;
+      isTalking = false;
+      if (localStream) localStream.getAudioTracks()[0].enabled = false;
+      pttBtn.classList.remove('talking');
+      pttLabel.innerHTML = 'HOLD TO<br>TALK';
+      statusEl.textContent = `Connected to ${selectedName}`;
+      playBeep(600, 0.05);
+      if (selectedId) socket.emit('ptt-status', { to: selectedId, isTalking: false });
+    }
+
+    pttBtn.addEventListener('pointerdown', startTalking);
+    window.addEventListener('pointerup', stopTalking);
+    pttBtn.addEventListener('pointercancel', stopTalking);
+
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Space' && !e.repeat && document.activeElement.tagName !== 'INPUT') {
+        startTalking();
+      }
+    });
+    window.addEventListener('keyup', (e) => {
+      if (e.code === 'Space') stopTalking();
+    });
+  </script>
+</body>
+</html>
