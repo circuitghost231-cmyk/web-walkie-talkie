@@ -23,6 +23,7 @@
     input {
       width: 100%; padding: 14px; border-radius: 12px; border: 1px solid #334155;
       background: #0f172a; color: #fff; font-size: 16px; margin-bottom: 12px; text-align: center;
+      user-select: text; -webkit-user-select: text;
     }
     .btn {
       width: 100%; padding: 14px; border-radius: 12px; border: none;
@@ -33,12 +34,16 @@
     .header-row {
       display: flex; justify-content: space-between; align-items: center;
       background: #0f172a; padding: 10px 14px; border-radius: 12px; margin-bottom: 16px;
+      gap: 8px;
     }
-    .me-badge { font-size: 14px; font-weight: 600; color: #38bdf8; }
-    .remove-btn {
-      background: #334155; color: #f8fafc; border: none; border-radius: 8px;
+    .me-badge { font-size: 14px; font-weight: 600; color: #38bdf8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .header-actions { display: flex; gap: 6px; flex-shrink: 0; }
+    .edit-btn, .remove-btn {
+      color: #f8fafc; border: none; border-radius: 8px;
       padding: 6px 10px; font-size: 12px; font-weight: 600; cursor: pointer;
     }
+    .edit-btn { background: #2563eb; }
+    .remove-btn { background: #475569; }
 
     .label { font-size: 12px; text-transform: uppercase; color: #94a3b8; margin-bottom: 8px; letter-spacing: 0.05em; }
     .user-list { display: flex; flex-direction: column; gap: 8px; max-height: 190px; overflow-y: auto; margin-bottom: 20px; }
@@ -75,7 +80,7 @@
 
     <!-- One-time Registration Screen -->
     <div id="registerScreen" class="hidden">
-      <input id="nameInput" type="text" placeholder="Enter your name (saved permanently)" maxlength="24" />
+      <input id="nameInput" type="text" placeholder="Enter your name (saved permanently)" maxlength="24" autocomplete="off" />
       <button class="btn" id="saveNameBtn">Save & Start</button>
     </div>
 
@@ -83,7 +88,10 @@
     <div id="mainScreen" class="hidden">
       <div class="header-row">
         <div class="me-badge" id="meName"></div>
-        <button class="remove-btn" id="removeNameBtn">Remove</button>
+        <div class="header-actions">
+          <button class="edit-btn" id="editNameBtn">Edit</button>
+          <button class="remove-btn" id="removeNameBtn">Remove</button>
+        </div>
       </div>
 
       <div class="label">Who do you want to talk to?</div>
@@ -120,6 +128,7 @@
 
     const registerScreen = document.getElementById('registerScreen');
     const mainScreen = document.getElementById('mainScreen');
+    const nameInput = document.getElementById('nameInput');
     const userList = document.getElementById('userList');
     const pttBtn = document.getElementById('pttBtn');
     const pttLabel = document.getElementById('pttLabel');
@@ -156,20 +165,42 @@
     }
 
     document.getElementById('saveNameBtn').onclick = () => {
-      const name = document.getElementById('nameInput').value.trim();
+      const name = nameInput.value.trim();
       if (!name) return alert('Please enter your name');
       localStorage.setItem(STORAGE_KEY, name);
+      nameInput.value = '';
       enterApp(name);
     };
 
+    // Edit Name feature (updates live everywhere)
+    document.getElementById('editNameBtn').onclick = () => {
+      const updated = prompt('Enter your new name:', myName);
+      if (!updated) return;
+      const cleanName = updated.trim().slice(0, 24);
+      if (!cleanName) return;
+      myName = cleanName;
+      localStorage.setItem(STORAGE_KEY, myName);
+      document.getElementById('meName').textContent = `● ${myName}`;
+      socket.emit('rename', myName);
+    };
+
+    // Remove Name completely (forgets old name everywhere)
     document.getElementById('removeNameBtn').onclick = () => {
       if (!confirm('Remove your saved name from this device?')) return;
       localStorage.removeItem(STORAGE_KEY);
+      localStorage.clear();
+      sessionStorage.clear();
+      socket.emit('unregister');
       cleanupPeer();
       socket.disconnect();
       myName = '';
       selectedId = null;
       selectedName = '';
+      nameInput.value = '';
+      userList.innerHTML = '<div class="sub" style="margin:8px 0;">Waiting for others to come online...</div>';
+      pttBtn.disabled = true;
+      pttLabel.innerHTML = 'SELECT<br>A PERSON';
+      statusEl.textContent = 'Tap a name above to connect live';
       mainScreen.classList.add('hidden');
       registerScreen.classList.remove('hidden');
     };
@@ -239,6 +270,10 @@
         pttBtn.disabled = true;
         pttLabel.innerHTML = 'SELECT<br>A PERSON';
         statusEl.textContent = 'Person went offline';
+      } else if (selectedId && users[selectedId]) {
+        // Keep displayed name updated if the other person renamed themselves
+        selectedName = users[selectedId];
+        statusEl.textContent = `Connected to ${selectedName}`;
       }
 
       ids.forEach(id => {

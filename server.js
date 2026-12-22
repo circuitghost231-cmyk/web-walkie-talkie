@@ -17,6 +17,20 @@ io.on('connection', (socket) => {
     io.emit('user-list', users);
   });
 
+  // Update name live without disconnecting
+  socket.on('rename', (newName) => {
+    const cleanName = (newName || '').trim().slice(0, 24);
+    if (!cleanName) return;
+    users[socket.id] = cleanName;
+    io.emit('user-list', users);
+  });
+
+  // Immediately remove user from everyone's online list
+  socket.on('unregister', () => {
+    delete users[socket.id];
+    io.emit('user-list', users);
+  });
+
   // WebRTC live voice signaling (1-to-1 only, nothing recorded or saved)
   socket.on('signal', ({ to, data }) => {
     if (users[to]) {
